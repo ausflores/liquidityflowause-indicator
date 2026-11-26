@@ -5036,7 +5036,7 @@ sec("route-a-strategy");
     "build.mjs never writes either main SOURCE file — only assembled output",
   );
   check(
-    /SHIPPED_INDICATOR_SHA256\s*=\s*\n?\s*"c3e5624b132be994accbce3b09f65297ce768dd674d14def09c04829a16c3e88"/i.test(buildSrc),
+    /SHIPPED_INDICATOR_SHA256\s*=\s*\n?\s*"765e101ec15cfcd3ca0b8765e8bc14352e3e63dbe8d2ecbde8f68a37bd304fc5"/i.test(buildSrc),
     "build.mjs pins the shipped indicator's SHA256 as a literal, so a moved artifact cannot pass silently",
   );
   check(
@@ -5511,6 +5511,113 @@ sec("zone-states");
   check(
     zonePlots === 0,
     `the two zone modules spend ZERO plot-family calls (got ${zonePlots}) — the 64-plot budget is untouched by the styling layer`,
+  );
+}
+
+// -- signal-marks ---------------------------------------------------------------
+//
+// T3 of the visual-polish feature (odd/tasks/visual-polish-p0-p1.md). The
+// signal engine's output is demoted from two size.normal labels to two tiny,
+// opt-in dots. The contract below keeps the demotion honest:
+//
+//   * showSignals defaults OFF and lives in the "Signal Engine" group, so the
+//     chart is clean until the reader asks for marks;
+//   * the marks are two GLOBAL-scope plotshape calls — shape.circle,
+//     size.tiny, no text — below a LONG and above a SHORT;
+//   * alert() and alertcondition() stay UNGATED: switching the drawing off must
+//     not blind an alert configuration that already exists;
+//   * the JS port carries no trace of the visual layer, so no measured number
+//     can move.
+
+sec("signal-marks");
+{
+  const seSrc = readFileSync(new URL("../src/modules/signal-engine.pine", import.meta.url), "utf8");
+  const seCode = stripPineLineComments(seSrc);
+
+  // ── Input contract ──
+  check(
+    /showSignals\s*=\s*input\.bool\(\s*false\s*,\s*"Show Signal Marks"/.test(seCode),
+    "Show Signal Marks defaults OFF — the chart ships clean",
+  );
+  check(
+    /showSignals\s*=\s*input\.bool\([^)]*group="Signal Engine"/.test(seCode),
+    'showSignals is declared in the "Signal Engine" group, beside the threshold and cooldown',
+  );
+  check(
+    !/group="General"/.test(seCode),
+    'no input still declares group="General" — the signal engine owns its controls',
+  );
+  check(
+    (seCode.match(/\bshowSignals\b/g) ?? []).length === 3,
+    `showSignals has one declaration and two read sites (got ${(seCode.match(/\bshowSignals\b/g) ?? []).length}) — it gates both dots and nothing else`,
+  );
+
+  // ── The dots replace the labels ──
+  check(
+    (seCode.match(/(?<![\w.])label\.new\s*\(/g) ?? []).length === 0,
+    "the old label.new marks are GONE — no text label competes with the zone map",
+  );
+  check(
+    !/size\.normal/.test(seCode),
+    "no size.normal mark survives in the module",
+  );
+
+  const markBlocks = [...seCode.matchAll(/plotshape\([\s\S]*?size=size\.tiny\)/g)].map((m) => m[0]);
+  check(markBlocks.length === 2, `exactly two plotshape marks (got ${markBlocks.length})`);
+  check(
+    (seCode.match(/^plotshape\(/gm) ?? []).length === 2,
+    "both plotshape calls sit at GLOBAL scope — plotshape cannot be called inside an if",
+  );
+  check(
+    markBlocks.length === 2 &&
+      markBlocks.every((m) => /style=shape\.circle/.test(m) && /size=size\.tiny/.test(m)),
+    "both marks are shape.circle at size.tiny",
+  );
+  check(
+    markBlocks.every((m) => !/\btext\s*=/.test(m)),
+    "no mark carries text — the score belongs to the alert message",
+  );
+
+  const longMark = markBlocks.find((m) => /\blongSignalFired\b/.test(m)) ?? "";
+  const shortMark = markBlocks.find((m) => /\bshortSignalFired\b/.test(m)) ?? "";
+  check(
+    /longSignalFired and showSignals/.test(longMark) &&
+      /location=location\.belowbar/.test(longMark) &&
+      /color\.new\(color\.green, 55\)/.test(longMark),
+    "LONG dot: fired AND enabled, below the bar, muted green",
+  );
+  check(
+    /shortSignalFired and showSignals/.test(shortMark) &&
+      /location=location\.abovebar/.test(shortMark) &&
+      /color\.new\(color\.red, 55\)/.test(shortMark),
+    "SHORT dot: fired AND enabled, above the bar, muted red",
+  );
+
+  // ── Alerts stay ungated ──
+  check(
+    /if longSignalFired\s*\n\s*alert\(/.test(seCode) &&
+      /if shortSignalFired\s*\n\s*alert\(/.test(seCode),
+    "both alert() calls are gated on the fired flag alone — not on showSignals",
+  );
+  check(
+    /alertcondition\(longSignalFired,\s*"LF_LongSignal"/.test(seCode) &&
+      /alertcondition\(shortSignalFired,\s*"LF_ShortSignal"/.test(seCode),
+    "both signal alertconditions still read the fired flags — the alert names are unchanged",
+  );
+  check(
+    !/(?<![\w.])alert\s*\([^)]*showSignals/.test(seCode) &&
+      !/(?<![\w.])alertcondition\s*\([^)]*showSignals/.test(seCode),
+    "neither alert() nor alertcondition() mentions showSignals — turning the dots off cannot blind an existing alert",
+  );
+
+  // ── Measurement purity: the JS port carries no trace of the visual layer ──
+  // Its comment may NAME the old toggle to record what is not ported; the CODE
+  // must not read it. Comments are stripped before the token scan.
+  const sePort = readFileSync(new URL("./modules/signal-engine.mjs", import.meta.url), "utf8");
+  const sePortCode = stripPineLineComments(sePort);
+  check(
+    !["showSignals", "plotshape", "shape.circle", "size.tiny"].some((token) => sePortCode.includes(token)),
+    "signal-engine.mjs carries no trace of the visual layer in code — measurements cannot move",
   );
 }
 
@@ -7039,6 +7146,7 @@ const ORDER = [
   "declared-modules",
   "dashboard-module",
   "zone-states",
+  "signal-marks",
   "equity-curve",
     "band-sweep",
     "concept-matrix",
