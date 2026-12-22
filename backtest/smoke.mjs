@@ -5717,10 +5717,16 @@ sec("density");
       (imbCode.match(/for step = 1 to n/g) ?? []).length === 1,
     "each cutoff helper scans the array n times (repeated min-scan, O(n x N)) — not a per-zone count",
   );
+  // The lexicographic advance alone does not pin the DIRECTION of the pick: an
+  // inverted comparison (d > bestDist) would still satisfy every shape check
+  // and silently draw the FARTHEST N zones. Pin the minimum too.
+  const nearestPick = /else if d < bestDist\s*\n\s+bestDist := d\s*\n\s+bestIdx\s+:= i/;
   check(
     /d > prevDist or \(d == prevDist and i > prevIdx\)/.test(lzCode) &&
-      /d > prevDist or \(d == prevDist and i > prevIdx\)/.test(imbCode),
-    "the scan advances lexicographically on (distance, index), so ties are counted with multiplicity and stay deterministic",
+      /d > prevDist or \(d == prevDist and i > prevIdx\)/.test(imbCode) &&
+      nearestPick.test(lzCode) &&
+      nearestPick.test(imbCode),
+    "the scan advances lexicographically on (distance, index) and keeps the SMALLEST distance above the previous key (d < bestDist) — ties counted with multiplicity, nearest-N never inverted",
   );
   const sideFn = (lzCode.match(/f_sideCutoffIndex\(bool belowSide, int n\) =>[\s\S]*?\n    cutoffIdx/) ?? [""])[0];
   const gapFn = (imbCode.match(/f_gapCutoffIndex\(bool bullSide, int n\) =>[\s\S]*?\n    cutoffIdx/) ?? [""])[0];
