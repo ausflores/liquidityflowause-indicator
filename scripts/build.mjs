@@ -90,13 +90,15 @@ const STRATEGY_MAIN = join(ROOT, "src", "liquidityflowause-strategy.pine");
 // built beside it and must never be able to rewrite the artifact it measures.
 //
 // Recorded from dist/liquidityflowause.pine on branch
-// feat/visual-signal-demotion, after demoting the signal marks in
-// src/modules/signal-engine.pine from size.normal labels to opt-in tiny dots
-// (showSignals now defaults OFF, in the "Signal Engine" group), per T3 of
-// odd/tasks/visual-polish-p0-p1.md — a presentation-layer change with zero
-// measurement-behaviour change (the JS ports port no drawing).
+// feat/visual-density, after adding the T4 drawing-density layer in
+// src/modules/liquidity-zones.pine and src/modules/imbalance-detector.pine
+// (zoneDensityLimit ON by default, maxDrawnZonesPerSide 6, distance gate
+// maxZoneDistanceATR x atrH4; hidden zones are restyled fully transparent on
+// the existing box), per T4 of odd/tasks/visual-polish-p0-p1.md — a
+// presentation-layer change with zero measurement-behaviour change (the JS
+// ports carry no density code).
 export const SHIPPED_INDICATOR_SHA256 =
-  "765e101ec15cfcd3ca0b8765e8bc14352e3e63dbe8d2ecbde8f68a37bd304fc5";
+  "e077fa818a0f71a0290420c0d1ecb106a07e26c3229ac609ff060fc71e984d6e";
 
 // The D.4 exit levels, cross-checked against backtest/modules/label.mjs at
 // build time so the strategy cannot drift from the definition the whole

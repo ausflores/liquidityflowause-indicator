@@ -29,11 +29,13 @@
 //           scripts/build.mjs splices BEFORE this file. It is used, not
 //           redeclared: a second `atrChart = ta.atr(14)` here would be a
 //           duplicate-declaration compile error.
-//           Also from liquidity-zones.pine: the four SHARED visual inputs of
+//           Also from liquidity-zones.pine: the six SHARED visual inputs of
 //           the "Zonas (visual)" group (zoneStateColors, zoneAgeFade,
-//           zoneBullColor, zoneBearColor), added by T2 of the visual-polish
-//           feature. They gate DRAWING ONLY — detection, retirement, the
-//           proximity exports and the JS port are untouched by them.
+//           zoneBullColor, zoneBearColor, zoneDensityLimit,
+//           maxDrawnZonesPerSide), plus atrH4 and maxZoneDistanceATR for the
+//           density gate — added by T2 and T4 of the visual-polish feature.
+//           They gate DRAWING ONLY: detection, retirement, the proximity
+//           exports and the JS port are untouched by them.
 //
 // Usage:    Designed for file concatenation into the main indicator file.
 //           For a standalone syntax check in the Pine Editor, wrap the
@@ -163,6 +165,64 @@ f_oldestImbalanceIndex() =>
             oldest := k
     oldest
 
+// Index of the N-th nearest live gap on ONE side — the drawing cutoff of
+// section 9.5, the gap twin of Liquidity Zones' f_sideCutoffIndex.
+//
+// A gap draws when fewer than maxDrawnZonesPerSide live gaps on its side are
+// strictly closer to close. Two gaps at the SAME distance are ordered by array
+// index — the lower index is the OLDER gap (array order is creation order,
+// because removals preserve relative order) and keeps the slot. That makes
+// (distance, index) a total order, and the cutoff is the index of the N-th gap
+// in it: a gap draws iff (distance, index) <= (cutoff distance, cutoff index).
+// The drawn set is deterministic and a side never draws more than n gaps.
+//
+// The caller re-reads the cutoff gap's distance from the same array and
+// compares pairs, so the tie needs no counting pass. When the side holds fewer
+// than n gaps the cutoff settles on the farthest key and every gap on the side
+// is inside it; when the side is empty the return is na and nothing on it can
+// draw anyway.
+//
+// WHY THE REPEATED MIN-SCAN, NOT A PER-ZONE COUNT. Pine re-runs the whole
+// script on every bar over the full history, so "for each gap, count the gaps
+// closer than it" would be O(n^2) — up to 60 x 60 comparisons per bar, and the
+// same again in Liquidity Zones. This scans the array n times, each time
+// taking the smallest key strictly after the previous one, and keeps scalars
+// only — O(n x N), 2 x 12 x 60 = 1,440 comparisons per bar at the input
+// ceilings. No array is created, so the density pass cannot spend a box.
+//
+// `bullSide` selects this module's own side convention: true = bullish gap
+// (demand side, below price at birth), false = bearish gap (supply side). The
+// side is the STORED isBull, frozen at creation — the same rule the proximity
+// exports below use.
+f_gapCutoffIndex(bool bullSide, int n) =>
+    int cutoffIdx = na
+    if array.size(imbalances) > 0 and n > 0
+        // Distances are never negative, so -1 is below every real one: the
+        // first scan is unconstrained without an na() test on the floor.
+        float prevDist = -1.0
+        int   prevIdx  = -1
+        for step = 1 to n
+            float bestDist = na
+            int   bestIdx  = -1
+            bool  found    = false
+            for i = 0 to array.size(imbalances) - 1
+                ImbalanceZone gs = array.get(imbalances, i)
+                if gs.isBull == bullSide
+                    float d = math.abs(close - math.avg(gs.top, gs.bottom))
+                    if d > prevDist or (d == prevDist and i > prevIdx)
+                        if not found
+                            bestDist := d
+                            bestIdx  := i
+                            found    := true
+                        else if d < bestDist
+                            bestDist := d
+                            bestIdx  := i
+            if found
+                prevDist  := bestDist
+                prevIdx   := bestIdx
+                cutoffIdx := bestIdx
+    cutoffIdx
+
 // ─── Creation (spec 5.3) ─────────────────────────────────────────────────────
 //
 // Creation runs on the bar the third candle closes. The band edges are
@@ -279,14 +339,46 @@ if array.size(imbalances) > 0
             box.delete(fr.zoneBox)
             array.remove(imbalances, i)
 
-// ─── Visual States & Age Fade (presentation only, T2) ────────────────────────
+// ─── Drawing Density (presentation only, T4) ─────────────────────────────────
+//
+// The chart shows the NEAREST maxDrawnZonesPerSide gaps per side, within
+// maxZoneDistanceATR x 4H ATR of price. For imbalances this gate is DRAW-ONLY:
+// no retirement rule changes, no record field moves, and a hidden gap is the
+// SAME live gap with a fully transparent box — it reappears on the first bar
+// its rank earns a slot again. Hiding restyles the existing handle, so it
+// allocates ZERO boxes and the retirement block above keeps its deletion
+// invariant untouched.
+//
+// The gate uses the SAME unit the Liquidity Zones cull uses (4H ATR, not the
+// entry timeframe). na(atrH4) reads as "within", mirroring the cull rule's
+// `not na(atrH4) and ...`, so a gap is never hidden by a missing ATR during
+// warm-up. Distance is measured to the gap MIDLINE, math.avg(top, bottom),
+// the same anchor the proximity export below uses.
+//
+// Sides follow this module's own convention: the STORED isBull, frozen at
+// creation — bullish = demand side (below price at birth), bearish = supply
+// side. The rank is computed over every live gap of the side; a gap beyond the
+// distance gate is hidden by the gate anyway, and including it in the rank can
+// only make the cutoff stricter for the gaps inside the gate, never looser.
+//
+// The cutoff INDEX of each side is resolved before the restyle pass, once per
+// bar, so the pass itself stays a single loop.
+
+int gapCutoffBull = na
+int gapCutoffBear = na
+if zoneDensityLimit
+    gapCutoffBull := f_gapCutoffIndex(true, maxDrawnZonesPerSide)
+    gapCutoffBear := f_gapCutoffIndex(false, maxDrawnZonesPerSide)
+
+// ─── Visual States, Age Fade & Density (presentation only, T2 + T4) ─────────
 //
 // Restyles the EXISTING box of every live gap — box.set_* on the record's
 // own handle, never a second box.new — so the drawing budget of 5.3.1 is
-// untouched. Runs AFTER the retirement block, so only live gaps are touched,
-// and is gated on the SHARED visual inputs declared by liquidity-zones.pine
-// (see "Depends" in the header): with both toggles OFF the pass does nothing
-// and a box keeps the creation/touched styling above for life.
+// untouched. Runs AFTER the retirement and density blocks, so only live gaps
+// are touched, and is gated on the SHARED visual inputs declared by
+// liquidity-zones.pine (see "Depends" in the header): with both T2 toggles and
+// density OFF the pass does nothing and a box keeps the creation/touched
+// styling above for life (the pre-T4 look).
 //
 // Three lifecycle states, drawn when "Colorear por estado" is ON — the SAME
 // state language the Liquidity Zones pass applies, so both zone types read
@@ -311,11 +403,20 @@ if array.size(imbalances) > 0
 // a base to add to — if those change, this mirror must change with them)
 // and only fades it.
 //
+// DENSITY (T4). A gap that fails the gate/rank rule of the block above is
+// drawn FULLY TRANSPARENT — color.new(base, 100) on the same handle — while
+// every visible gap keeps exactly the style this pass computes for it. That is
+// why the pass runs every bar for every live gap: a hidden gap that earns a
+// slot back is repainted on that same bar, and a visible one that loses it is
+// cleared. A tie at the cutoff is ordered by array index (the older gap keeps
+// the slot; see f_gapCutoffIndex), so the drawn set is deterministic and a side
+// never draws more than maxDrawnZonesPerSide gaps.
+//
 // The fade ladder compares integer ages against integer thresholds and adds
 // literal steps: no float division anywhere, so transparency stays an int
 // for color.new and this module's no-local-compiler rule is respected.
 
-if zoneStateColors or zoneAgeFade
+if zoneStateColors or zoneAgeFade or zoneDensityLimit
     if array.size(imbalances) > 0
         for i = 0 to array.size(imbalances) - 1
             ImbalanceZone fv = array.get(imbalances, i)
@@ -340,8 +441,28 @@ if zoneStateColors or zoneAgeFade
             int   borderT    = math.min(94, (zoneStateColors ? stateBorder : legacyBorder) + fadeExtra)
             int   fillT      = math.min(97, (zoneStateColors ? stateFill : legacyFill) + fadeExtra)
 
-            box.set_border_color(fv.zoneBox, color.new(borderBase, borderT))
-            box.set_bgcolor(fv.zoneBox, color.new(borderBase, fillT))
+            // Visibility: within the distance gate AND inside the side's rank
+            // cutoff. The cutoff distance is re-read from the cutoff gap
+            // itself — the same expression, so the tie comparison is exact.
+            float gDist   = math.abs(close - math.avg(fv.top, fv.bottom))
+            bool  gNear   = na(atrH4) or gDist <= atrH4 * maxZoneDistanceATR
+            int   gCutIdx = fv.isBull ? gapCutoffBull : gapCutoffBear
+
+            bool gRanked = true
+            if not na(gCutIdx)
+                ImbalanceZone gc = array.get(imbalances, gCutIdx)
+                float gCutDist = math.abs(close - math.avg(gc.top, gc.bottom))
+                gRanked := gDist < gCutDist or (gDist == gCutDist and i <= gCutIdx)
+
+            bool gDrawn = not zoneDensityLimit or (gNear and gRanked)
+
+            if gDrawn
+                box.set_border_color(fv.zoneBox, color.new(borderBase, borderT))
+                box.set_bgcolor(fv.zoneBox, color.new(borderBase, fillT))
+            else
+                color hiddenCol = color.new(borderBase, 100)
+                box.set_border_color(fv.zoneBox, hiddenCol)
+                box.set_bgcolor(fv.zoneBox, hiddenCol)
 
 // ─── Module Outputs (Signal Engine Interface, spec 5.5) ──────────────────────
 //
