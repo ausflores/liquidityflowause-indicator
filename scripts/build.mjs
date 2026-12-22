@@ -89,14 +89,14 @@ const STRATEGY_MAIN = join(ROOT, "src", "liquidityflowause-strategy.pine");
 // silently. This file is the product; the strategy is a measuring instrument
 // built beside it and must never be able to rewrite the artifact it measures.
 //
-// Recorded from dist/liquidityflowause.pine on branch feat/visual-zone-states,
-// after adding the visual state/fade layer to the two zone modules
-// (src/modules/liquidity-zones.pine, src/modules/imbalance-detector.pine):
-// color by lifecycle state, an age fade, and the "Zonas (visual)" input group,
-// per T2 of odd/tasks/visual-polish-p0-p1.md — a presentation-layer change
-// with zero measurement-behaviour change (the JS ports port no drawing).
+// Recorded from dist/liquidityflowause.pine on branch
+// feat/visual-signal-demotion, after demoting the signal marks in
+// src/modules/signal-engine.pine from size.normal labels to opt-in tiny dots
+// (showSignals now defaults OFF, in the "Signal Engine" group), per T3 of
+// odd/tasks/visual-polish-p0-p1.md — a presentation-layer change with zero
+// measurement-behaviour change (the JS ports port no drawing).
 export const SHIPPED_INDICATOR_SHA256 =
-  "c3e5624b132be994accbce3b09f65297ce768dd674d14def09c04829a16c3e88";
+  "765e101ec15cfcd3ca0b8765e8bc14352e3e63dbe8d2ecbde8f68a37bd304fc5";
 
 // The D.4 exit levels, cross-checked against backtest/modules/label.mjs at
 // build time so the strategy cannot drift from the definition the whole

@@ -7,7 +7,7 @@
 // Purpose:  Evaluates confluence across the four sibling modules and emits
 //           LONG / SHORT signals. Scores each direction SEPARATELY, gates each
 //           signal with its OWN score, applies a shared cooldown, and renders
-//           the label / alert / alertcondition output.
+//           the dot / alert / alertcondition output.
 //
 // THE CENTRAL INVARIANT: one score per direction, each built only from
 // same-side inputs, each gating only its own signal. An earlier draft computed
@@ -45,7 +45,7 @@
 
 minConfidence      = input.int(70,  "Minimum Confidence Score", minval=0, maxval=110, group="Signal Engine")
 signalCooldownBars = input.int(10,  "Signal Cooldown (bars)",  minval=1,               group="Signal Engine")
-showSignals        = input.bool(true, "Show Signal Labels",                          group="General")
+showSignals        = input.bool(false, "Show Signal Marks",                          group="Signal Engine")
 
 // ─── Liquidity Tier Weight ───────────────────────────────────────────────────
 //
@@ -176,8 +176,8 @@ bool shortSignalRaw = nearLiquidityShort and sessionOK and
 // fifth module's most dangerous gap. Price sandwiched between an H4 zone below
 // and an H4 zone above, with untouched gaps on both sides, in the London/NY
 // overlap, on elevated volume, scores 20 + 25 + 15 + 10 = 70 on BOTH sides
-// simultaneously. Without this block the indicator would print a LONG label, a
-// SHORT label, two alert() calls and two alertconditions on the same bar.
+// simultaneously. Without this block the indicator would print a LONG dot, a
+// SHORT dot, two alert() calls and two alertconditions on the same bar.
 //
 // Structure is the tiebreaker, not the score. A sandwiched setup is not
 // genuinely two opportunities — it is one ambiguous one, and the only thing
@@ -199,7 +199,7 @@ bool shortSignal = shortSignalRaw and not (longSignalRaw  and marketStructure !=
 bool ambiguousTie = longSignalRaw and shortSignalRaw and marketStructure == 0
 
 // The cooldown term lives here rather than in the expressions above, and these
-// are what the label, the alert() call and the alertcondition() all consume.
+// are what the dot, the alert() call and the alertcondition() all consume.
 // One snapshot of the decision, taken BEFORE lastSignalBar is updated below, so
 // a signal that fires on this bar is still emitted on this bar — gating the
 // emitters inline would evaluate the same expression four times and drift the
@@ -210,7 +210,7 @@ bool shortSignalFired = shortSignal and not inCooldown
 // ─── Cooldown Application ────────────────────────────────────────────────────
 //
 // Applied AFTER the signals are evaluated and BEFORE the visual output, so the
-// label and the alert on this bar correspond to a lastSignalBar that has
+// mark and the alert on this bar correspond to a lastSignalBar that has
 // already been stamped. The two fired flags are snapshots taken above, so
 // writing lastSignalBar here cannot retroactively cancel them.
 //
@@ -222,40 +222,36 @@ if longSignalFired or shortSignalFired
 
 // ─── Visual Output ───────────────────────────────────────────────────────────
 //
-// yloc.belowbar / yloc.abovebar OVERRIDE the y price argument — Pine places
-// the label a fixed distance beyond the bar and ignores y. The y argument is
-// still required positionally, so `low` / `high` is passed as a placeholder.
-// The spec's `low - atrChart * 0.5` has no effect under yloc, and its stated
-// rationale — an offset expressed in ATRs so the visual distance is scale
-// independent — describes behaviour yloc.belowbar does not have.
+// Two plotshape calls, not labels. A muted green dot is drawn below the bar on
+// a LONG and a muted red dot above it on a SHORT; there is no text. The score
+// reaches the user through the alert() messages below, which is where a number
+// belongs — a size.normal label repeating "LONG\nScore: N/110" competed with
+// the zone map for attention and is what this demotion removes.
+//
+// plotshape is a global-scope call, so the condition carries showSignals
+// inline: `longSignalFired and showSignals` is the series that decides whether
+// a dot is painted. Unlike label.new, a plotshape spends one of the script's
+// 64 plot-family slots; these two are the only ones this module adds.
 //
 // showSignals gates the DRAWING only. The alert() calls below are not gated by
-// it, so switching labels off silences the chart without blinding an alert
+// it, so switching marks off silences the chart without blinding an alert
 // configuration that already exists.
 //
-// One label per signal, and a signal is cooldown-gated, so this is inherently
-// rare and is not a consumer of the max_labels_count=500 budget.
-//
-// bar_index, not barIndex: the latter is a TradingView alert-message
-// placeholder variable that does not exist in script scope.
+// A signal is cooldown-gated, so dots are inherently rare.
 
-if longSignalFired and showSignals
-    label.new(bar_index, low,
-         "LONG\nScore: " + str.tostring(longScore) + "/110",
-         style=label.style_label_up,
-         color=color.new(color.green, 20),
-         textcolor=color.white,
-         size=size.normal,
-         yloc=yloc.belowbar)
+plotshape(longSignalFired and showSignals,
+     title="LONG Signal Mark",
+     style=shape.circle,
+     location=location.belowbar,
+     color=color.new(color.green, 55),
+     size=size.tiny)
 
-if shortSignalFired and showSignals
-    label.new(bar_index, high,
-         "SHORT\nScore: " + str.tostring(shortScore) + "/110",
-         style=label.style_label_down,
-         color=color.new(color.red, 20),
-         textcolor=color.white,
-         size=size.normal,
-         yloc=yloc.abovebar)
+plotshape(shortSignalFired and showSignals,
+     title="SHORT Signal Mark",
+     style=shape.circle,
+     location=location.abovebar,
+     color=color.new(color.red, 55),
+     size=size.tiny)
 
 // ─── Alert Output ────────────────────────────────────────────────────────────
 //

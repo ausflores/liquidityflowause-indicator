@@ -1279,7 +1279,7 @@ than a property to rely on.** A setup with an H4 zone below *and* an H4 zone
 above, untouched gaps on both sides, in the London/NY overlap, on elevated
 volume, scores `20 + 25 + 15 + 10 = 70` on **both** sides simultaneously — which
 clears the default threshold twice on the same bar. Without an explicit rule the
-indicator would print a LONG label, a SHORT label, two `alert()` calls and two
+indicator would print a LONG mark, a SHORT mark, two `alert()` calls and two
 `alertcondition()` fires on one bar.
 
 **Structure is the tiebreaker, not the score.** A sandwiched setup is not two
@@ -1344,34 +1344,29 @@ if longSignal and not inCooldown
 ### 7.6 Visual Output
 
 ```pine
-// ─── Signal Labels ─────────────────────────────────────────────────────────────
-if longSignal and not inCooldown
-    // bar_index, not barIndex — see the note on the SHORT label below.
-    label.new(bar_index, low - atrChart * 0.5,
-      "LONG\nScore: " + str.tostring(longScore) + "/110",
-      style=label.style_label_up,
-      color=color.new(color.green, 20),
-      textcolor=color.white,
-      size=size.normal,
-      yloc=yloc.belowbar)
-    
-    // Alert
+// ─── Signal Marks (opt-in dots, T3) ───────────────────────────────────────────
+// plotshape is global-scope, so the toggle rides in the series condition.
+// No text: the score belongs to the alert message, not the chart.
+plotshape(longSignalFired and showSignals,
+     title="LONG Signal Mark",
+     style=shape.circle,
+     location=location.belowbar,
+     color=color.new(color.green, 55),
+     size=size.tiny)
+
+plotshape(shortSignalFired and showSignals,
+     title="SHORT Signal Mark",
+     style=shape.circle,
+     location=location.abovebar,
+     color=color.new(color.red, 55),
+     size=size.tiny)
+
+// Alerts are NOT gated by showSignals: switching the drawing off cannot
+// blind an alert configuration that already exists.
+if longSignalFired
     alert("LiquidityFlowAuse LONG signal on " + syminfo.ticker + " | Score: " + str.tostring(longScore) + "/110", alert.freq_once_per_bar_close)
 
-if shortSignal and not inCooldown
-    // bar_index, not barIndex — the latter is a TradingView alert placeholder
-    // variable that does not exist in script scope. The label offset uses
-    // atrChart, the entry-timeframe ATR, and is expressed in ATRs so the label
-    // sits the same visual distance away regardless of price scale.
-    label.new(bar_index, high + atrChart * 0.5,
-      "SHORT\nScore: " + str.tostring(shortScore) + "/110",
-      style=label.style_label_down,
-      color=color.new(color.red, 20),
-      textcolor=color.white,
-      size=size.normal,
-      yloc=yloc.abovebar)
-
-    // Alert
+if shortSignalFired
     alert("LiquidityFlowAuse SHORT signal on " + syminfo.ticker + " | Score: " + str.tostring(shortScore) + "/110", alert.freq_once_per_bar_close)
 ```
 
@@ -1416,7 +1411,7 @@ showH1Zones      = input.bool(true,  "Show 1H Liquidity Zones",  group="General"
 showImbalances   = input.bool(true,  "Show Imbalances",          group="General")
 showStructureBreaks = input.bool(true,  "Show Structure Breaks",    group="Structure Break")
 showSessions     = input.bool(true,  "Show Session Markers",     group="General")
-showSignals      = input.bool(true,  "Show Signal Labels",       group="General")
+showSignals      = input.bool(false, "Show Signal Marks",        group="Signal Engine")
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // GROUP: Liquidity Zones
@@ -1476,7 +1471,6 @@ imbBullColor    = input.color(color.new(color.green, 85), "Bullish Imbalance Col
 imbBearColor    = input.color(color.new(color.red, 85),   "Bearish Imbalance Color", group="Visual")
 signalBullColor = input.color(color.new(color.green, 20), "LONG Signal Color",   group="Visual")
 signalBearColor = input.color(color.new(color.red, 20),   "SHORT Signal Color",  group="Visual")
-labelSize       = input.string("Normal", "Label Size", options=["Tiny", "Small", "Normal", "Large"], group="Visual")
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // GROUP: Zonas (visual) — zone lifecycle states & age fade (section 9.4)
@@ -1515,7 +1509,6 @@ dashPosition  = input.string("Top Right", "Position",
 | `structPivotLen` | int | 5 | 3–20 | Structure swing sensitivity |
 | `minConfidence` | int | 60 | 0–100 | Signal quality threshold |
 | `signalCooldown` | int | 10 | 1–100 | Bars between signals |
-| `labelSize` | string | "Normal" | — | Signal label size |
 
 ---
 
@@ -1538,8 +1531,8 @@ The indicator uses a **dark-theme-optimized** palette with sufficient contrast:
 | Session: London | `#2196F3` (Blue) | 94% bg | Background tint |
 | Session: New York | `#FF9800` (Orange) | 94% bg | Background tint |
 | Session: Overlap | `#FFEB3B` (Yellow) | 92% bg | Background tint |
-| LONG Signal Label | `#00C853` | 20% bg | Below bar |
-| SHORT Signal Label | `#FF1744` | 20% bg | Above bar |
+| LONG Signal Mark | `#00C853` (Green) | 55% transparency | `plotshape` dot below bar |
+| SHORT Signal Mark | `#FF1744` (Red) | 55% transparency | `plotshape` dot above bar |
 | BoS Marker | Green/Red | 30% bg | At swing point |
 | ChoCh Marker | Green/Red | 20% bg | At reversal point |
 
@@ -1552,8 +1545,8 @@ The indicator uses a **dark-theme-optimized** palette with sufficient contrast:
 | Session Boundaries | `line.new()` | `style=line.style_dotted`, width=1 |
 | Imbalances | `box.new()` | `border_width=1`, tight fit to gap |
 | Structure Lines | `line.new()` | Connect swing points, `width=1` |
-| Signal Labels | `label.new()` | `yloc.belowbar` / `yloc.abovebar` |
-| Confidence Score | Embedded in label text | `"Score: XX/110"` |
+| Signal Marks | `plotshape()` | `shape.circle`, `size.tiny`, `location.belowbar` / `location.abovebar` |
+| Confidence Score | Alert message only | `"Score: XX/110"` inside the `alert()` text; no chart text |
 
 ### 9.3 Chart Annotations
 
@@ -1561,10 +1554,7 @@ The indicator uses a **dark-theme-optimized** palette with sufficient contrast:
 ┌─────────────────────────────────────────────────────────────────┐
 │  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓  │  ← D1 Zone (dashed)
 │                                                                 │
-│         ┌─────────────┐                                        │
-│         │    LONG     │  ← Signal label (green, below bar)    │
-│         │  Score: 75/110 │                                        │
-│         └─────────────┘                                        │
+│                      ●                                         │  ← Signal mark (green dot, below bar; default OFF)
 │              ▲                                                 │
 │              │                                                 │
 │  ════════════╧════════════════════════════════════════════    │  ← BoS line
@@ -1781,7 +1771,7 @@ liquidityflowause-indicator/
 │   └── build.mjs                       # Concatenate modules + structural checks
 ├── backtest/
 │   ├── run.mjs                         # Measurement CLI: fetch, validate, baseline, diagnose, compare, ratio, band, concept, equity
-│   ├── smoke.mjs                       # Regression suite: 2,188 checks, no data, no network
+│   ├── smoke.mjs                       # Regression suite: 2,204 checks, no data, no network
 │   ├── *.mjs                           # One module per measurement (band, baseline, compare, concept, equity, gate, ratio, tier-diagnostic, timeframes)
 │   ├── modules/                        # JS ports of the five Pine modules
 │   └── data/                           # Fetched OHLCV (gitignored)
