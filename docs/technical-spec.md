@@ -836,12 +836,18 @@ is not used — it would be a no-op.
 
 The main indicator declares `max_boxes_count=500`. Liquidity Zones caps at 200
 and Imbalances at 60, and both delete every box on removal, so live drawings stay
-bounded by the sum of the two caps. The invariant is the deletion, not the cap:
+bounded by the sum of the two caps: **at most 200 + 60 = 260 allocated boxes,
+under the 500 ceiling** (260 ≤ 500). The invariant is the deletion, not the cap:
 raising either past its budget would require raising the declaration too.
 
-The visual state/fade layer (section 9.4) respects the same budget: it restyles
-the record's EXISTING box with `box.set_bgcolor()` / `box.set_border_color()` and
-never creates a second box for a zone or a gap.
+The visual layers never allocate another box: the state/fade layer (section 9.4)
+and the drawing-density layer (section 9.5) both restyle the record's EXISTING
+box with `box.set_bgcolor()` / `box.set_border_color()` and never create a second
+box for a zone or a gap. Density also bounds what is DRAWN: at most
+`maxDrawnZonesPerSide` zones per side, so `2 × N` per module and `4 × N` across
+both — at the N ceiling of 12 that is 24 and 48 drawn boxes, well inside the
+260 allocated and the 500 declaration. Density deletes nothing and allocates
+zero boxes; the allocation budget is untouched.
 
 ### 5.4 Imbalance Proximity for Signal
 
@@ -1473,7 +1479,7 @@ signalBullColor = input.color(color.new(color.green, 20), "LONG Signal Color",  
 signalBearColor = input.color(color.new(color.red, 20),   "SHORT Signal Color",  group="Visual")
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// GROUP: Zonas (visual) — zone lifecycle states & age fade (section 9.4)
+// GROUP: Zonas (visual) — lifecycle states, age fade (9.4) & density (9.5)
 // ═══════════════════════════════════════════════════════════════════════════════
 // Declared ONCE in liquidity-zones.pine and READ by imbalance-detector.pine —
 // the atrChart precedent: the earlier module declares, the later one consumes.
@@ -1482,6 +1488,8 @@ zoneStateColors = input.bool(true, "Colorear por estado", group="Zonas (visual)"
 zoneAgeFade     = input.bool(true, "Desvanecer con la edad", group="Zonas (visual)")
 zoneBullColor   = input.color(color.green, "Color alcista", group="Zonas (visual)")
 zoneBearColor   = input.color(color.red, "Color bajista", group="Zonas (visual)")
+zoneDensityLimit     = input.bool(true, "Limitar densidad (zonas cercanas)", group="Zonas (visual)")
+maxDrawnZonesPerSide = input.int(6, "Zonas dibujadas por lado", minval=1, maxval=12, group="Zonas (visual)")
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // GROUP: Dashboard
@@ -1569,11 +1577,14 @@ The indicator uses a **dark-theme-optimized** palette with sufficient contrast:
 ### 9.4 Zone Lifecycle States & Age Fade (visual, T2)
 
 Both zone types — liquidity zones and imbalances — are drawn with ONE shared
-visual language, driven by the four inputs of the **"Zonas (visual)"** group:
+visual language, driven by the styling inputs of the **"Zonas (visual)"** group:
 `zoneStateColors` (default ON), `zoneAgeFade` (default ON), and the two base
-colors `zoneBullColor` / `zoneBearColor`. The inputs are declared ONCE in
-`liquidity-zones.pine` and read by `imbalance-detector.pine` — the same
-dependency shape as `atrChart` — so both modules cannot drift apart stylistically.
+colors `zoneBullColor` / `zoneBearColor`. The group holds six inputs since T4
+added the two drawing-density controls (`zoneDensityLimit`,
+`maxDrawnZonesPerSide`), covered in section 9.5. The inputs are declared ONCE
+in `liquidity-zones.pine` and read by `imbalance-detector.pine` — the same
+dependency shape as `atrChart` — so both modules cannot drift apart
+stylistically.
 
 **Color by lifecycle state** (`zoneStateColors` ON):
 
@@ -1614,6 +1625,69 @@ the most transparent, so the eye reads the cull before it happens.
 - the smoke suite's `zone-states` section (32 checks) asserts the input group,
   the shared read, the close-through stamp, the JS-port purity, the single
   `box.new` per module, the gray broken look and the cull-horizon fade anchor.
+
+### 9.5 Drawing Density (visual, T4)
+
+The chart draws only the **nearest N zones per side** within the distance gate:
+`zoneDensityLimit` (default ON) and `maxDrawnZonesPerSide` (default 6, range
+1–12). Both inputs live in the shared **"Zonas (visual)"** group, declared ONCE
+in `liquidity-zones.pine` and read by `imbalance-detector.pine`, like the T2
+styling controls.
+
+**Visibility rule.** A live zone or gap is DRAWN when:
+
+1. **distance gate** — `math.abs(close − zonePrice) <= atrH4 × maxZoneDistanceATR`
+   (or `na(atrH4)`, read as within, mirroring the cull rule). The anchor is the
+   zone's `center` for liquidity zones and the gap midline `math.avg(top, bottom)`
+   for imbalances. It uses the same 4H ATR unit as the liquidity cull, so on a
+   normal bar a surviving liquidity zone can only be hidden by rank; for gaps
+   the gate is draw-only (retirement is unchanged);
+2. **per-side rank** — fewer than `maxDrawnZonesPerSide` live zones on the SAME
+   side are strictly closer to `close`. Sides follow each module's own
+   convention: a liquidity zone below `close` is demand-side and at or above
+   `close` is supply-side (direction is not stored); an imbalance uses its
+   stored `isBull`. On a tie at the cutoff distance the LOWER array index — the
+   older zone, array order being creation order — keeps the slot, so
+   `(distance, index)` is a total order and the drawn set is deterministic.
+
+The rank runs over every live zone of the side. A zone beyond the distance gate
+is hidden by the gate anyway, and letting it take a rank slot can only make the
+cutoff stricter for zones inside the gate, never looser, so the drawn set is
+exactly gate AND rank.
+
+**Mechanism — restyle, never allocate.** A zone that fails the rule stays in
+its array, keeps its record, its cull and its outputs; it is the SAME live zone
+drawn fully transparent on its EXISTING box handle
+(`color.new(base, 100)` on `box.set_border_color()` / `box.set_bgcolor()`).
+Visible zones keep exactly the T2 style (or the creation palette when both T2
+toggles are OFF). The restyle pass therefore runs when
+`zoneStateColors or zoneAgeFade or zoneDensityLimit` — hidden and visible zones
+are repainted every bar, so a hidden zone that earns a slot back reappears on
+the same bar and a visible one that loses it is cleared. No second `box.new`, no
+extra `box.delete`, no record field, no change to cull, proximity or module
+outputs. With `zoneDensityLimit` OFF the drawing falls back to the pre-T4 chart
+(every live zone drawn, T2 toggles still governing style), because the toggle
+gates DRAWING ONLY. The JS ports (`backtest/modules/*.mjs`) carry no density
+code.
+
+**Cost and budget.** The cutoff of each side is the index of the N-th nearest
+zone in `(distance, index)` order, found by a repeated min-scan
+(`f_sideCutoffIndex` / `f_gapCutoffIndex`): O(n × N) scalar comparisons per
+bar, not a per-zone O(n²) count, and it allocates no array. At the input
+ceilings that is 2 × 12 × 200 = 4,800 comparisons per bar for liquidity zones
+and 2 × 12 × 60 = 1,440 for imbalances, the same order as the cull loops
+already paid. Density allocates ZERO boxes and deletes none; the allocated
+budget stays 200 + 60 = 260 boxes ≤ `max_boxes_count=500` (section 5.3.1), and
+the DRAWN set is capped at 2 × N per module and 4 × N across both — 24 and 48
+at the N ceiling of 12.
+
+**Verified in smoke:** the `density` section (31 checks) asserts the input
+defaults/group, the single declaration with the shared read, the OFF fallback
+to the pre-T4 look, the distance gate and rank/tie rule, the per-side cutoffs
+and side conventions, the repeated min-scan shape (no per-zone O(n²), no array
+allocation), one `box.new` and unchanged `box.delete` counts per module, the
+fully transparent restyle on the existing handle, unchanged record fields, the
+drawing budget, and the JS-port purity.
 
 ---
 
@@ -1771,7 +1845,7 @@ liquidityflowause-indicator/
 │   └── build.mjs                       # Concatenate modules + structural checks
 ├── backtest/
 │   ├── run.mjs                         # Measurement CLI: fetch, validate, baseline, diagnose, compare, ratio, band, concept, equity
-│   ├── smoke.mjs                       # Regression suite: 2,204 checks, no data, no network
+│   ├── smoke.mjs                       # Regression suite: 2,235 checks, no data, no network
 │   ├── *.mjs                           # One module per measurement (band, baseline, compare, concept, equity, gate, ratio, tier-diagnostic, timeframes)
 │   ├── modules/                        # JS ports of the five Pine modules
 │   └── data/                           # Fetched OHLCV (gitignored)
@@ -1869,8 +1943,8 @@ script:
 | `src/lib/utils.pine` | Shared utility functions | the `f_*` helpers inside the modules |
 | `src/lib/inputs.pine` | All input declarations | `input.*` declarations inside the modules |
 
-Verified in the assembled single file that ships: **39 `input.*` declarations,
-82 `color.*` references and 7 `f_*` helper functions** — every one of them
+Verified in the assembled single file that ships: **41 `input.*` declarations,
+86 `color.*` references and 9 `f_*` helper functions** — every one of them
 coming from a declared module under `src/modules/`, never from an undeclared
 file. The concatenation root `src/liquidityflowause.pine` itself carries none
 of them: it is the version directive, the `indicator()` declaration, the file

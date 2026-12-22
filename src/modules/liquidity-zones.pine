@@ -62,22 +62,34 @@ sweptRetainBars    = input.int(100,   "Swept Zone Retention (bars)", minval=10, 
 proxATRMult = input.float(3.0, "Proximity (x ATR)", minval=0.5, step=0.5, group="Liquidity Zones")
 sweepWindow = input.int(10,   "Sweep Signal Window (bars)", minval=1, group="Liquidity Zones")
 
-// ─── Visual States & Fade (presentation only, T2) ────────────────────────────
+// ─── Visual States, Fade & Density (presentation only, T2 + T4) ──────────────
 //
-// Four SHARED visual inputs, declared HERE and consumed by Imbalance Detector
+// SIX SHARED visual inputs, declared HERE and consumed by Imbalance Detector
 // too — the same dependency shape as atrChart: the earlier module declares,
-// the later module reads. One palette, one pair of toggles, so both zone
-// types speak the same visual language on the chart.
+// the later module reads. One palette, one pair of toggles, one density rule,
+// so both zone types speak the same visual language on the chart.
 //
 // They gate DRAWING ONLY. Detection, culling, proximity and every module
 // output are computed before any of these values is consulted, and the JS
 // port (backtest/modules/liquidity-zones.mjs) ports no drawing at all, so a
-// toggle can never move a measured number. With both toggles OFF the chart
-// keeps the pre-T2 look exactly.
+// toggle can never move a measured number. With both T2 toggles OFF and
+// density OFF the chart keeps the pre-T4 look exactly.
 zoneStateColors = input.bool(true, "Colorear por estado", group="Zonas (visual)")
 zoneAgeFade     = input.bool(true, "Desvanecer con la edad", group="Zonas (visual)")
 zoneBullColor   = input.color(color.green, "Color alcista", group="Zonas (visual)")
 zoneBearColor   = input.color(color.red, "Color bajista", group="Zonas (visual)")
+
+// Drawing density (T4). The chart ships showing only the NEAREST six zones
+// per side: everything further is still detected, culled, scored and exported
+// exactly as before, it is simply not drawn. Turn "Limitar densidad" OFF to
+// get the pre-T4 chart back, every live zone drawn.
+//
+// maxDrawnZonesPerSide is capped at 12 so the DRAWN set has an explicit
+// ceiling — 2 x 12 = 24 boxes per module, 48 across both, on top of the 260
+// allocated boxes section 5.3.1 already allows. A reader who wants more than
+// 12 per side wants every zone, and that is the toggle, not a bigger number.
+zoneDensityLimit     = input.bool(true, "Limitar densidad (zonas cercanas)", group="Zonas (visual)")
+maxDrawnZonesPerSide = input.int(6, "Zonas dibujadas por lado", minval=1, maxval=12, group="Zonas (visual)")
 
 // ─── Zone Record ─────────────────────────────────────────────────────────────
 
@@ -162,6 +174,65 @@ f_oldestIndex() =>
         if array.get(zones, k).bornBar < array.get(zones, oldest).bornBar
             oldest := k
     oldest
+
+// Index of the N-th nearest live zone on ONE side — the drawing cutoff of
+// section 9.5.
+//
+// A zone draws when fewer than maxDrawnZonesPerSide live zones on its side are
+// strictly closer to close. Two zones at the SAME distance are ordered by
+// array index — the lower index is the OLDER zone (array order is creation
+// order, because removals preserve relative order) and keeps the slot. That
+// makes (distance, index) a total order, and the cutoff is the index of the
+// N-th zone in it: a zone draws iff (distance, index) <= (cutoff distance,
+// cutoff index). The drawn set is deterministic, independent of how far the
+// chart is scrolled, and a side never draws more than n zones.
+//
+// The caller re-reads the cutoff zone's distance from the same array and
+// compares pairs, so the tie needs no counting pass. When the side holds fewer
+// than n zones the cutoff settles on the farthest key and every zone on the
+// side is inside it; when the side is empty the return is na and nothing on it
+// can draw anyway.
+//
+// WHY THE REPEATED MIN-SCAN, NOT A PER-ZONE COUNT. Pine re-runs the whole
+// script on every bar over the full history, so "for each zone, count the
+// zones closer than it" would be O(n^2): up to 200 x 200 comparisons per bar
+// here, and the same again in the Imbalance Detector. This scans the array n
+// times, each time taking the smallest key strictly after the previous one,
+// and keeps scalars only — O(n x N), 2 x 12 x 200 = 4,800 comparisons per bar
+// at the input ceilings, the same order as the cull loop that precedes it. No
+// array is created, so the density pass cannot spend a box.
+//
+// `belowSide` selects the module's own side convention: true = demand side
+// (center < close), false = supply side (center >= close).
+f_sideCutoffIndex(bool belowSide, int n) =>
+    int cutoffIdx = na
+    if array.size(zones) > 0 and n > 0
+        // Distances are never negative, so -1 is below every real one: the
+        // first scan is unconstrained without an na() test on the floor.
+        float prevDist = -1.0
+        int   prevIdx  = -1
+        for step = 1 to n
+            float bestDist = na
+            int   bestIdx  = -1
+            bool  found    = false
+            for i = 0 to array.size(zones) - 1
+                LiquidityZone zs = array.get(zones, i)
+                bool onSide = belowSide ? zs.center < close : zs.center >= close
+                if onSide
+                    float d = math.abs(close - zs.center)
+                    if d > prevDist or (d == prevDist and i > prevIdx)
+                        if not found
+                            bestDist := d
+                            bestIdx  := i
+                            found    := true
+                        else if d < bestDist
+                            bestDist := d
+                            bestIdx  := i
+            if found
+                prevDist  := bestDist
+                prevIdx   := bestIdx
+                cutoffIdx := bestIdx
+    cutoffIdx
 
 // ─── Zone Creation ───────────────────────────────────────────────────────────
 //
@@ -293,13 +364,46 @@ if array.size(zones) > 0
             box.delete(zc.zoneBox)
             array.remove(zones, i)
 
-// ─── Visual States & Age Fade (presentation only, T2) ────────────────────────
+// ─── Drawing Density (presentation only, T4) ─────────────────────────────────
+//
+// The chart shows the NEAREST maxDrawnZonesPerSide zones per side, within
+// maxZoneDistanceATR x 4H ATR of price. Nothing is retired, nothing is
+// deleted, no record field moves: a hidden zone is the SAME live zone with a
+// fully transparent box, and it reappears on the first bar its rank earns a
+// slot again. Hiding restyles the existing handle, so it allocates ZERO boxes
+// (section 5.3.1) and the deletion invariant of the cull block above is
+// untouched.
+//
+// The distance gate uses the SAME unit the `tooFar` cull uses — 4H ATR, not
+// the entry timeframe — and for liquidity zones it coincides with that cull
+// except during warm-up, when atrH4 is still na: na(atrH4) reads as "within",
+// mirroring the cull rule's `not na(atrH4) and ...`. On a normal bar a zone
+// that survived the cull can therefore be hidden only by RANK.
+//
+// The rank is computed over every live zone of the side. A zone beyond the
+// distance gate is hidden by the gate anyway, and including it in the rank can
+// only make the cutoff stricter for the zones inside the gate, never looser —
+// so the drawn set is exactly the gate-and-rank set of section 9.5.
+//
+// Sides follow this module's own convention (direction is NOT stored): a zone
+// below close is demand-side, a zone at or above close is supply-side. The
+// cutoff INDEX of each side is resolved before the restyle pass, once per bar,
+// so the pass itself stays a single loop.
+
+int zoneCutoffBelow = na
+int zoneCutoffAbove = na
+if zoneDensityLimit
+    zoneCutoffBelow := f_sideCutoffIndex(true, maxDrawnZonesPerSide)
+    zoneCutoffAbove := f_sideCutoffIndex(false, maxDrawnZonesPerSide)
+
+// ─── Visual States, Age Fade & Density (presentation only, T2 + T4) ─────────
 //
 // Restyles the EXISTING box of every live zone — box.set_* on the record's
 // own handle, never a second box.new — so max_boxes_count semantics are
-// untouched. Runs AFTER the cull block, so only live zones are touched, and
-// is gated on the shared toggles: with both OFF the pass does nothing and a
-// box keeps its creation colors for life (the pre-T2 look, byte for byte).
+// untouched. Runs AFTER the cull and density blocks, so only live zones are
+// touched, and is gated on the two T2 toggles OR the T4 density control: with
+// all three OFF the pass does nothing and a box keeps its creation colors for
+// life (the pre-T4 look, byte for byte).
 //
 // Three lifecycle states, drawn when "Colorear por estado" is ON. The state
 // language is shared with Imbalance Detector, so both zone types read alike:
@@ -325,11 +429,20 @@ if array.size(zones) > 0
 // base to add to — if f_newZone changes, this mirror must change with it)
 // and only fades it.
 //
+// DENSITY (T4). A zone that fails the gate/rank rule of the block above is
+// drawn FULLY TRANSPARENT — color.new(base, 100) on the same handle — while
+// every visible zone keeps exactly the style this pass computes for it. That
+// is what makes the pass run every bar for every live zone: a hidden zone
+// that earns a slot back is repainted on that same bar, and a visible one
+// that loses it is cleared. A tie at the cutoff is ordered by array index (the
+// older zone keeps the slot; see f_sideCutoffIndex), so the drawn set is
+// deterministic and a side never draws more than maxDrawnZonesPerSide zones.
+//
 // The fade ladder compares integer ages against integer thresholds and adds
 // literal steps: no float division anywhere, so transparency stays an int
 // for color.new and this module's no-local-compiler rule is respected.
 
-if zoneStateColors or zoneAgeFade
+if zoneStateColors or zoneAgeFade or zoneDensityLimit
     if array.size(zones) > 0
         for i = 0 to array.size(zones) - 1
             LiquidityZone zv = array.get(zones, i)
@@ -354,8 +467,27 @@ if zoneStateColors or zoneAgeFade
             int   borderT    = math.min(94, (zoneStateColors ? stateBorder : legacyBorder) + fadeExtra)
             int   fillT      = math.min(97, (zoneStateColors ? stateFill : legacyFill) + fadeExtra)
 
-            box.set_border_color(zv.zoneBox, color.new(borderBase, borderT))
-            box.set_bgcolor(zv.zoneBox, color.new(borderBase, fillT))
+            // Visibility: within the distance gate AND inside the side's rank
+            // cutoff. The cutoff distance is re-read from the cutoff zone
+            // itself — the same expression, so the tie comparison is exact.
+            float zDist   = math.abs(close - zv.center)
+            bool  zNear   = na(atrH4) or zDist <= atrH4 * maxZoneDistanceATR
+            int   zCutIdx = zv.center < close ? zoneCutoffBelow : zoneCutoffAbove
+
+            bool zRanked = true
+            if not na(zCutIdx)
+                float zCutDist = math.abs(close - array.get(zones, zCutIdx).center)
+                zRanked := zDist < zCutDist or (zDist == zCutDist and i <= zCutIdx)
+
+            bool zDrawn = not zoneDensityLimit or (zNear and zRanked)
+
+            if zDrawn
+                box.set_border_color(zv.zoneBox, color.new(borderBase, borderT))
+                box.set_bgcolor(zv.zoneBox, color.new(borderBase, fillT))
+            else
+                color hiddenCol = color.new(borderBase, 100)
+                box.set_border_color(zv.zoneBox, hiddenCol)
+                box.set_bgcolor(zv.zoneBox, hiddenCol)
 
 // ─── Module Outputs (Signal Engine Interface) ────────────────────────────────
 //

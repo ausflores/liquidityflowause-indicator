@@ -5036,7 +5036,7 @@ sec("route-a-strategy");
     "build.mjs never writes either main SOURCE file — only assembled output",
   );
   check(
-    /SHIPPED_INDICATOR_SHA256\s*=\s*\n?\s*"765e101ec15cfcd3ca0b8765e8bc14352e3e63dbe8d2ecbde8f68a37bd304fc5"/i.test(buildSrc),
+    /SHIPPED_INDICATOR_SHA256\s*=\s*\n?\s*"e077fa818a0f71a0290420c0d1ecb106a07e26c3229ac609ff060fc71e984d6e"/i.test(buildSrc),
     "build.mjs pins the shipped indicator's SHA256 as a literal, so a moved artifact cannot pass silently",
   );
   check(
@@ -5425,9 +5425,11 @@ sec("zone-states");
   const zoneCode = `${lzCode}\n${imbCode}`;
 
   // ── The shared visual input group ──
+  // Six inputs since T4 added the two density controls to the same group
+  // (section 9.5); the density section below holds their contract.
   check(
-    (lzCode.match(/group="Zonas \(visual\)"/g) ?? []).length === 4,
-    `the four visual inputs each declare group="Zonas (visual)" in liquidity-zones (got ${(lzCode.match(/group="Zonas \(visual\)"/g) ?? []).length})`,
+    (lzCode.match(/group="Zonas \(visual\)"/g) ?? []).length === 6,
+    `the six visual inputs each declare group="Zonas (visual)" in liquidity-zones (got ${(lzCode.match(/group="Zonas \(visual\)"/g) ?? []).length})`,
   );
   check(
     !/group="Zonas \(visual\)"/.test(imbCode),
@@ -5619,6 +5621,175 @@ sec("signal-marks");
     !["showSignals", "plotshape", "shape.circle", "size.tiny"].some((token) => sePortCode.includes(token)),
     "signal-engine.mjs carries no trace of the visual layer in code — measurements cannot move",
   );
+}
+
+// -- density --------------------------------------------------------------------
+//
+// T4 of the visual-polish feature (odd/tasks/visual-polish-p0-p1.md). Drawing
+// density is capped by PRESENTATION alone: the chart shows the nearest
+// maxDrawnZonesPerSide zones per side (default 6) within maxZoneDistanceATR x
+// 4H ATR of price. The contract below keeps the guarantee visible:
+//
+//   * two shared controls in the "Zonas (visual)" group, declared ONCE in
+//     liquidity-zones and READ by imbalance-detector — the atrChart precedent;
+//     the toggle OFF is the pre-T4 chart (every live zone drawn);
+//   * visibility is the distance gate AND the per-side rank, with sides taken
+//     from each module's own convention (derived position vs stored isBull)
+//     and a deterministic tie-break (array index = creation order, older first);
+//   * hiding restyles the EXISTING box fully transparent (color.new(base, 100))
+//     — no new box.new, no new box.delete, no record field: the allocation
+//     budget of section 5.3.1 (200 + 60 = 260 <= 500) is untouched;
+//   * the cutoff is a repeated min-scan, O(n x N) with scalars only — never a
+//     per-zone O(n^2) count and never an array allocation;
+//   * the JS ports carry no trace of the density layer, so measurements cannot
+//     move.
+
+sec("density");
+{
+  const lzSrc = readFileSync(new URL("../src/modules/liquidity-zones.pine", import.meta.url), "utf8");
+  const imbSrc = readFileSync(new URL("../src/modules/imbalance-detector.pine", import.meta.url), "utf8");
+  const lzCode = stripPineLineComments(lzSrc);
+  const imbCode = stripPineLineComments(imbSrc);
+  const mainSrc = readFileSync(new URL("../src/liquidityflowause.pine", import.meta.url), "utf8");
+
+  // ── The shared density inputs ──
+  check(
+    /zoneDensityLimit\s*=\s*input\.bool\(\s*true\s*,\s*"Limitar densidad \(zonas cercanas\)"\s*,\s*group="Zonas \(visual\)"\)/.test(lzCode),
+    'zoneDensityLimit ("Limitar densidad (zonas cercanas)") defaults ON in the "Zonas (visual)" group — density control ships enabled',
+  );
+  check(
+    /maxDrawnZonesPerSide\s*=\s*input\.int\(\s*6\s*,\s*"Zonas dibujadas por lado"\s*,\s*minval=1\s*,\s*maxval=12\s*,\s*group="Zonas \(visual\)"\)/.test(lzCode),
+    "maxDrawnZonesPerSide defaults to 6 per side, range 1..12, in the same shared group",
+  );
+  check(
+    !/zoneDensityLimit\s*=\s*input\.|maxDrawnZonesPerSide\s*=\s*input\./.test(imbCode),
+    "imbalance-detector READS the density inputs and never redeclares them — one control for both zone types",
+  );
+  check(
+    /\bzoneDensityLimit\b/.test(imbCode) && /\bmaxDrawnZonesPerSide\b/.test(imbCode),
+    "imbalance-detector consumes both density inputs (the atrChart precedent: earlier module declares, later reads)",
+  );
+
+  // ── Pre-T4 look is reachable: the toggle OFF draws every live zone ──
+  check(
+    (lzCode.match(/\bnot zoneDensityLimit\b/g) ?? []).length === 1 &&
+      (imbCode.match(/\bnot zoneDensityLimit\b/g) ?? []).length === 1,
+    "each module's visibility rule falls back to DRAW when Limitar densidad is OFF — the pre-T4 chart, every live zone",
+  );
+  check(
+    /if zoneStateColors or zoneAgeFade or zoneDensityLimit/.test(lzCode) &&
+      /if zoneStateColors or zoneAgeFade or zoneDensityLimit/.test(imbCode),
+    "the restyle pass runs when density is ON even with both T2 toggles OFF, so hidden/visible is repainted every bar",
+  );
+
+  // ── Visibility rule: distance gate AND per-side rank ──
+  check(
+    /na\(atrH4\) or zDist <= atrH4 \* maxZoneDistanceATR/.test(lzCode) &&
+      /na\(atrH4\) or gDist <= atrH4 \* maxZoneDistanceATR/.test(imbCode),
+    "the distance gate is maxZoneDistanceATR x atrH4 in both modules, na(atrH4) read as within — the cull rule's unit, mirrored",
+  );
+  check(
+    /float zDist\s*=\s*math\.abs\(close - zv\.center\)/.test(lzCode) &&
+      /float gDist\s*=\s*math\.abs\(close - math\.avg\(fv\.top, fv\.bottom\)\)/.test(imbCode),
+    "liquidity distance is |close - center|; imbalance distance is |close - avg(top, bottom)|",
+  );
+  check(
+    /zRanked := zDist < zCutDist or \(zDist == zCutDist and i <= zCutIdx\)/.test(lzCode) &&
+      /gRanked := gDist < gCutDist or \(gDist == gCutDist and i <= gCutIdx\)/.test(imbCode),
+    "rank rule: strictly closer draws; a tie at the cutoff breaks by array index (the older zone keeps the slot)",
+  );
+  check(
+    /f_sideCutoffIndex\(true, maxDrawnZonesPerSide\)/.test(lzCode) &&
+      /f_sideCutoffIndex\(false, maxDrawnZonesPerSide\)/.test(lzCode) &&
+      /f_gapCutoffIndex\(true, maxDrawnZonesPerSide\)/.test(imbCode) &&
+      /f_gapCutoffIndex\(false, maxDrawnZonesPerSide\)/.test(imbCode),
+    "one cutoff per side in both modules — the quota is N per side, not 2N shared",
+  );
+  check(
+    /bool onSide = belowSide \? zs\.center < close : zs\.center >= close/.test(lzCode) &&
+      /if gs\.isBull == bullSide/.test(imbCode),
+    "sides are each module's own convention: liquidity derived position vs close; imbalance stored isBull",
+  );
+
+  // ── Cost: repeated min-scan, no per-zone O(n^2) count, no array allocation ──
+  check(
+    (lzCode.match(/for step = 1 to n/g) ?? []).length === 1 &&
+      (imbCode.match(/for step = 1 to n/g) ?? []).length === 1,
+    "each cutoff helper scans the array n times (repeated min-scan, O(n x N)) — not a per-zone count",
+  );
+  check(
+    /d > prevDist or \(d == prevDist and i > prevIdx\)/.test(lzCode) &&
+      /d > prevDist or \(d == prevDist and i > prevIdx\)/.test(imbCode),
+    "the scan advances lexicographically on (distance, index), so ties are counted with multiplicity and stay deterministic",
+  );
+  const sideFn = (lzCode.match(/f_sideCutoffIndex\(bool belowSide, int n\) =>[\s\S]*?\n    cutoffIdx/) ?? [""])[0];
+  const gapFn = (imbCode.match(/f_gapCutoffIndex\(bool bullSide, int n\) =>[\s\S]*?\n    cutoffIdx/) ?? [""])[0];
+  check(
+    sideFn.length > 0 &&
+      gapFn.length > 0 &&
+      !/array\.(new|push|remove|set|insert|clear)/.test(sideFn + gapFn) &&
+      !/(?<![\w.])box\./.test(sideFn + gapFn),
+    "both cutoff helpers are scalar-only: no array is allocated or mutated and no box call is made",
+  );
+
+  // ── Mechanism: restyle the existing box, no new boxes, no new deletes ──
+  check(
+    (lzCode.match(/(?<![\w.])box\.new\s*\(/g) ?? []).length === 1 &&
+      (imbCode.match(/(?<![\w.])box\.new\s*\(/g) ?? []).length === 1,
+    "still exactly ONE box.new per module — density hides by restyling, never by allocating",
+  );
+  check(
+    (lzCode.match(/(?<![\w.])box\.delete\s*\(/g) ?? []).length === 2 &&
+      (imbCode.match(/(?<![\w.])box\.delete\s*\(/g) ?? []).length === 2,
+    "box.delete call sites unchanged (eviction + cull/retire, 2 per module) — density deletes nothing",
+  );
+  check(
+    /color hiddenCol = color\.new\(borderBase, 100\)/.test(lzCode) &&
+      /color hiddenCol = color\.new\(borderBase, 100\)/.test(imbCode),
+    "a hidden zone is drawn fully transparent on the EXISTING handle: color.new(base, 100)",
+  );
+  check(
+    /if zDrawn\n\s+box\.set_border_color\(zv\.zoneBox, color\.new\(borderBase, borderT\)\)\n\s+box\.set_bgcolor\(zv\.zoneBox, color\.new\(borderBase, fillT\)\)\n\s+else\n\s+color hiddenCol = color\.new\(borderBase, 100\)/.test(lzCode) &&
+      /if gDrawn\n\s+box\.set_border_color\(fv\.zoneBox, color\.new\(borderBase, borderT\)\)\n\s+box\.set_bgcolor\(fv\.zoneBox, color\.new\(borderBase, fillT\)\)\n\s+else\n\s+color hiddenCol = color\.new\(borderBase, 100\)/.test(imbCode),
+    "visible zones keep exactly the T2/legacy style; only the hidden branch swaps to transparent — same pass, same handle",
+  );
+
+  // ── No record field: hiding is a restyle, not a stored state ──
+  const lzFields = (lzCode.match(/type LiquidityZone\n((?:[ \t]+\w+\s+\w+[^\n]*\n)+)/) ?? [])[1] ?? "";
+  const imbFields = (imbCode.match(/type ImbalanceZone\n((?:[ \t]+\w+\s+\w+[^\n]*\n)+)/) ?? [])[1] ?? "";
+  check(
+    lzFields.trim().split(/\n/).length === 7 &&
+      imbFields.trim().split(/\n/).length === 7 &&
+      !/drawn|visible|hidden|rank|cutoff/i.test(lzFields + imbFields),
+    "the density layer adds NO record field — both records keep their 7 fields (no stored visibility state)",
+  );
+
+  // ── Explicit drawing budget (section 5.3.1) ──
+  const boxesCap = Number((mainSrc.match(/max_boxes_count\s*=\s*(\d+)/) ?? [])[1]);
+  const maxZonesCap = Number((lzCode.match(/maxZones\s*=\s*input\.int\([^)]*maxval=(\d+)/) ?? [])[1]);
+  const maxImbCap = Number((imbCode.match(/maxImbalances\s*=\s*input\.int\([^)]*maxval=(\d+)/) ?? [])[1]);
+  const maxDrawnCap = Number((lzCode.match(/maxDrawnZonesPerSide\s*=\s*input\.int\([^)]*maxval=(\d+)/) ?? [])[1]);
+  check(
+    boxesCap === 500 && maxZonesCap === 200 && maxImbCap === 60 && maxZonesCap + maxImbCap <= boxesCap,
+    `allocated boxes <= maxZones ${maxZonesCap} + maxImbalances ${maxImbCap} = ${maxZonesCap + maxImbCap} <= max_boxes_count ${boxesCap}`,
+  );
+  check(
+    maxDrawnCap === 12 && 2 * maxDrawnCap <= maxZonesCap + maxImbCap && 4 * maxDrawnCap <= maxZonesCap + maxImbCap,
+    `drawn boxes <= 2 x N (${2 * maxDrawnCap}) per module and 4 x N (${4 * maxDrawnCap}) both, at the N ceiling ${maxDrawnCap} — under the ${maxZonesCap + maxImbCap} allocated`,
+  );
+
+  // ── Measurement purity: the JS ports carry NO trace of the density layer ──
+  const lzPort = readFileSync(new URL("./modules/liquidity-zones.mjs", import.meta.url), "utf8");
+  const imbPort = readFileSync(new URL("./modules/imbalance-detector.mjs", import.meta.url), "utf8");
+  for (const [portName, portSrc] of [["liquidity-zones.mjs", lzPort], ["imbalance-detector.mjs", imbPort]]) {
+    const portCode = stripPineLineComments(portSrc);
+    for (const token of ["zoneDensityLimit", "maxDrawnZonesPerSide", "f_sideCutoffIndex", "f_gapCutoffIndex", "hiddenCol"]) {
+      check(
+        !portCode.includes(token),
+        `${portName} carries no trace of "${token}" — the density layer lives in Pine only, so measurements cannot move`,
+      );
+    }
+  }
 }
 
 // ─── Report ─────────────────────────────────────────────────────────────────
@@ -7147,6 +7318,7 @@ const ORDER = [
   "dashboard-module",
   "zone-states",
   "signal-marks",
+  "density",
   "equity-curve",
     "band-sweep",
     "concept-matrix",
